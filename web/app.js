@@ -324,7 +324,7 @@ function render() {
 
   if (tab === 'today') renderToday();
   else if (tab === 'stats') renderStats();
-  else renderHistory();
+  else { renderHistory(); updatePushCard(); }
 }
 
 function isStandalone() {
@@ -397,6 +397,8 @@ function renderToday() {
       const next = nextScheduled(a, currentDay);
       sub = next ? `след.: ${fmtNext.format(keyToDate(next))}` : '';
     }
+
+    if (a.reminder && a.reminder.on) sub = (sub ? sub + ' · ' : '') + '🔔 ' + a.reminder.time;
 
     return `
       <div class="tile${done ? ' met' : ''}${inPlan ? '' : ' off'}" style="--c:${a.color}" data-id="${a.id}">
@@ -631,7 +633,7 @@ function chartSVG(dayKeys, per, actions, plannedSet, dotColor) {
 
 function renderHistory() {
   const el = $('#view-history');
-  const tools = `
+  const tools = pushCardHTML() + `
     <div class="actions-row">
       <button class="btn secondary" data-h="csv">Экспорт CSV</button>
       <button class="btn secondary" data-h="backup">Копия</button>
@@ -756,6 +758,8 @@ const ed = {
   perDay: 1,
   step: 1,
   unit: 'раз',
+  remOn: false,
+  remTime: '20:00',
   monthManual: null,     // null — цель из расписания
 };
 
@@ -774,6 +778,8 @@ function openEditor(id) {
   ed.perDay = editing ? perDayOf(editing) : 1;
   ed.step = editing ? stepOf(editing) : 1;
   ed.unit = editing ? unitOf(editing) : 'раз';
+  ed.remOn = !!(editing && editing.reminder && editing.reminder.on);
+  ed.remTime = (editing && editing.reminder && editing.reminder.time) || '20:00';
   $('#edUnitCustom').value = UNITS.includes(ed.unit) ? '' : ed.unit;
   ed.monthManual = editing && editing.monthGoal > 0 ? editing.monthGoal : null;
   renderPickers();
@@ -820,6 +826,9 @@ function updateEditor() {
   document.querySelectorAll('#edUnits button').forEach((b) =>
     b.classList.toggle('active', b.dataset.unit === (custom ? '*' : ed.unit)));
   $('#edUnitCustom').hidden = !custom;
+  $('#edRemOn').checked = ed.remOn;
+  $('#edRemTime').value = ed.remTime;
+  $('#edRemTimeRow').hidden = !ed.remOn;
   document.querySelectorAll('.unit-label').forEach((el) => { el.textContent = ed.unit; });
 
   // Ближайшие даты
@@ -844,14 +853,17 @@ function updateEditor() {
   const mName = monthTitle(d.getFullYear(), d.getMonth()).toLowerCase();
   $('#edMonth').value = fmtNum(ed.monthManual != null ? ed.monthManual : auto);
   $('#edMonthNote').innerHTML = ed.monthManual != null
-    ? `Задана вручную. По расписанию на ${mName} было бы ${fmtNum(auto)} ${esc(ed.unit)}. <button type="button" class="link" id="edMonthReset">Вернуть расчёт</button>`
-    : `Считается по расписанию: на ${mName} — ${fmtNum(auto)} ${esc(ed.unit)}. Можно поправить.`;
+    ? `Задана вручную. По расписанию на ${mName} было бы ${esc(endDot(`${fmtNum(auto)} ${ed.unit}`))} <button type="button" class="link" id="edMonthReset">Вернуть расчёт</button>`
+    : `Считается по расписанию: на ${mName} — ${esc(endDot(`${fmtNum(auto)} ${ed.unit}`))} Можно поправить.`;
 
   // Готово
   const nameOk = !!$('#edName').value.trim();
   const daysOk = ed.type !== 'weekdays' || ed.days.size > 0;
   $('#edSave').disabled = !(nameOk && daysOk);
 }
+
+/** Точка в конце фразы, но без «повт..». */
+const endDot = (str) => (str.endsWith('.') ? str : str + '.');
 
 function clampInt(v, min, max, dflt) {
   const n = parseInt(v, 10);
@@ -917,6 +929,8 @@ $('#edUnitCustom').addEventListener('input', (e) => {
   if (UNITS.includes(ed.unit)) ed.unit += ' ';   // не «перепрыгивать» на кнопку, пока человек печатает
   document.querySelectorAll('.unit-label').forEach((el) => { el.textContent = ed.unit; });
 });
+$('#edRemOn').addEventListener('change', (e) => { ed.remOn = e.target.checked; updateEditor(); });
+$('#edRemTime').addEventListener('change', (e) => { ed.remTime = e.target.value || '20:00'; });
 $('#edStart').addEventListener('change', (e) => { ed.start = e.target.value || currentDay; updateEditor(); });
 
 const currentMonthValue = () => {
@@ -957,6 +971,7 @@ $('#editorForm').addEventListener('submit', (e) => {
     perDay: ed.perDay,
     step: ed.step,
     unit: ed.unit.trim() || 'раз',
+    reminder: { on: ed.remOn, time: ed.remTime },
     monthGoal: ed.monthManual != null ? ed.monthManual : null,
   };
   if (editing) {
@@ -970,6 +985,148 @@ $('#editorForm').addEventListener('submit', (e) => {
   $('#editor').close();
   render();
 });
+
+// ===== Напоминания (Web Push через GitHub Actions) =====
+const PUSH_PUBLIC_KEY = 'BGj_XQfPkisIpKzj8cncCY7lawUvyhBjUTki94npmZuv2r1_utvJo7kxIQvwcDfBAxK0beb8MJOedQUMfE8SCwQ';
+const PUSH_COPIED_KEY = 'actioncounter.pushConfigCopied';
+const SECRETS_URL = 'https://github.com/akiorus/ActionCounter/settings/secrets/actions';
+let pushSub = null;          // подписка этого телефона (JSON), если уведомления включены
+
+function b64uToBytes(s) {
+  const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+const remindersOn = () => sortedActions().filter((a) => a.reminder && a.reminder.on);
+
+function buildPushConfig(sub) {
+  return {
+    v: 1,
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    subscription: sub,
+    reminders: remindersOn().map((a) => {
+      const s = scheduleOf(a);
+      return {
+        id: a.id,
+        time: a.reminder.time || '20:00',
+        schedule: s,
+        title: `${a.emoji} ${a.name}`,
+        body: s.type === 'weekly'
+          ? `План: ${scheduleLabel(s)}, по ${withUnit(perDayOf(a), a, true)}`
+          : `По плану сегодня: ${withUnit(perDayOf(a), a, true)}`,
+      };
+    }),
+  };
+}
+
+function pushCardHTML() {
+  const n = remindersOn().length;
+  return `
+    <div class="section-title" style="margin-top:4px"><span>🔔 Напоминания</span>
+      <span>${n ? `${n} ${plural(n, 'действие', 'действия', 'действий')}` : 'не заданы'}</span></div>
+    <div class="card push-card">
+      <div class="push-status" id="pushStatus">Проверяю…</div>
+      <div class="actions-row" id="pushBtns"></div>
+      <div class="push-help" id="pushHelp"></div>
+    </div>
+    <div class="section-title"><span>Данные</span></div>`;
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+}
+
+async function updatePushCard() {
+  const st = $('#pushStatus');
+  if (!st) return;
+  const btns = $('#pushBtns'), help = $('#pushHelp');
+  const set = (status, buttons, helpHtml) => { st.innerHTML = status; btns.innerHTML = buttons; help.innerHTML = helpHtml || ''; };
+
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  if (!supported) {
+    set(isStandalone()
+      ? 'Это устройство не поддерживает push-уведомления (нужен iOS 16.4 или новее).'
+      : 'Откройте счётчик <b>с экрана «Домой»</b> — в Safari уведомления недоступны.', '');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    set('Уведомления запрещены. Разрешите: <b>Настройки → Уведомления → Счётчик</b>.', '');
+    return;
+  }
+  const reg = await withTimeout(navigator.serviceWorker.ready, 3000);
+  const sub = reg ? await reg.pushManager.getSubscription() : null;
+  pushSub = sub ? sub.toJSON() : null;
+  if (!pushSub || Notification.permission !== 'granted') {
+    set('Уведомления на этом iPhone не включены.',
+      '<button class="btn" data-h="push-enable">Включить уведомления</button>');
+    return;
+  }
+
+  const n = remindersOn().length;
+  const cfg = JSON.stringify(buildPushConfig(pushSub));
+  const copied = localStorage.getItem(PUSH_COPIED_KEY);
+  let status = 'Уведомления на этом iPhone включены ✓';
+  if (!n) status += '<br><span class="warn">Напоминаний нет: «⋯» → «Изменить» → «Напоминание».</span>';
+  else if (!copied) status += '<br><span class="warn">Настройки ещё не переданы на GitHub.</span>';
+  else if (copied !== cfg) status += '<br><span class="warn">Напоминания изменились — скопируйте и обновите секрет.</span>';
+  else status += '<br><span class="ok">Настройки на GitHub актуальны.</span>';
+
+  set(status,
+    '<button class="btn" data-h="push-copy">Скопировать настройки для GitHub</button>',
+    `<ol>
+      <li>Нажмите «Скопировать настройки для GitHub».</li>
+      <li>Откройте <a href="${SECRETS_URL}" target="_blank" rel="noopener">секреты репозитория</a>
+        → <b>New repository secret</b> (или карандаш у <b>PUSH_CONFIG</b>, если он уже есть).</li>
+      <li>Name: <b>PUSH_CONFIG</b>, в Secret вставьте скопированное → <b>Add secret</b>.</li>
+    </ol>
+    <p>Изменили время или расписание — повторите. Напоминание может опоздать на 5–30 минут.</p>
+    <textarea id="pushCfgText" readonly hidden></textarea>`);
+}
+
+async function enablePush() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      alert('Без разрешения уведомления приходить не будут.');
+      updatePushCard();
+      return;
+    }
+    const reg = await withTimeout(navigator.serviceWorker.ready, 5000);
+    if (!reg) throw new Error('служба приложения не запустилась — перезапустите счётчик');
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(PUSH_PUBLIC_KEY) });
+    }
+    await updatePushCard();
+  } catch (err) {
+    alert('Не удалось включить уведомления: ' + err.message);
+  }
+}
+
+function copyPushConfig() {
+  if (!pushSub) return;
+  const cfg = JSON.stringify(buildPushConfig(pushSub));
+  const done = () => {
+    localStorage.setItem(PUSH_COPIED_KEY, cfg);
+    showToast('Скопировано. Вставьте в секрет PUSH_CONFIG');
+    updatePushCard();
+  };
+  const manual = () => {
+    // Буфер обмена недоступен — показываем текст, чтобы скопировать вручную
+    const ta = $('#pushCfgText');
+    ta.value = cfg;
+    ta.hidden = false;
+    ta.focus();
+    ta.select();
+    alert('Не удалось скопировать автоматически. Текст выделен ниже — скопируйте его вручную.');
+    localStorage.setItem(PUSH_COPIED_KEY, cfg);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(cfg).then(done, manual);
+  } else {
+    manual();
+  }
+}
 
 // ===== Экспорт / копия =====
 async function shareOrDownload(filename, mime, content) {
@@ -1153,7 +1310,9 @@ $('#view-stats').addEventListener('change', (e) => {
 $('#view-history').addEventListener('click', (e) => {
   const b = e.target.closest('[data-h]');
   if (!b) return;
-  if (b.dataset.h === 'csv') exportCSV();
+  if (b.dataset.h === 'push-enable') enablePush();
+  else if (b.dataset.h === 'push-copy') copyPushConfig();
+  else if (b.dataset.h === 'csv') exportCSV();
   else if (b.dataset.h === 'backup') exportBackup();
   else $('#importFile').click();
 });

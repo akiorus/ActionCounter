@@ -1,0 +1,58 @@
+# Напоминания счётчика: раз в 10 минут проверяет, кому пора, и шлёт Web Push на iPhone.
+# Настройки — в секретах репозитория VAPID_PRIVATE_KEY и PUSH_CONFIG (см. README).
+# Ручной запуск (Actions → Reminders → Run workflow) шлёт тестовое уведомление.
+name: Reminders
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Отправить тестовое уведомление'
+        type: boolean
+        default: true
+
+concurrency:
+  group: reminders
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: push
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Журнал отправок (восстановить)
+        uses: actions/cache/restore@v4
+        with:
+          path: push/state.json
+          key: push-state-${{ github.run_id }}
+          restore-keys: push-state-
+
+      - name: Установить web-push
+        working-directory: push
+        run: npm install --no-save --no-audit --no-fund web-push@3
+
+      - name: Отправить напоминания
+        id: send
+        working-directory: push
+        run: node send.mjs
+        env:
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          PUSH_CONFIG: ${{ secrets.PUSH_CONFIG }}
+          TEST_PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
+
+      - name: Журнал отправок (сохранить)
+        if: always() && steps.send.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: push/state.json
+          key: push-state-${{ github.run_id }}

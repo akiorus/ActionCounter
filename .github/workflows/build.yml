@@ -9,6 +9,8 @@ on:
       - 'web/**'
       - '.github/workflows/pages.yml'
       - 'README.md'
+      - 'push/**'
+      - '.github/workflows/reminders.yml'
   workflow_dispatch:
 
 jobs:

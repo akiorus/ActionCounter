@@ -151,6 +151,17 @@
       </div>
       <p class="field-hint" id="edMonthNote"></p>
 
+      <div class="field-label">Напоминание</div>
+      <label class="stepper">
+        <span>Напоминать в дни по плану</span>
+        <input type="checkbox" class="switch" id="edRemOn">
+      </label>
+      <label class="stepper date-row" id="edRemTimeRow" hidden>
+        <span>Время</span>
+        <input type="time" id="edRemTime" value="20:00">
+      </label>
+      <p class="field-hint">Чтобы уведомления приходили, включите их один раз: «История» → «Напоминания».</p>
+
       <div class="field-label">Значок</div>
       <input class="input" id="edEmoji" maxlength="8" placeholder="Свой эмодзи">
       <div class="emoji-grid" id="edEmojiGrid"></div>

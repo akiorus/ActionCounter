@@ -12,3 +12,8 @@ ActionCounter/ActionCounter.entitlements
 ActionCounterWidget/ActionCounterWidget.entitlements
 ActionCounterWidget/Info.plist
 .DS_Store
+
+# Закрытые ключи — только в секреты GitHub, не в git
+_secrets/
+push/node_modules/
+push/state.json
