@@ -19,6 +19,7 @@ const $ = (sel) => document.querySelector(sel);
 
 let state = load();
 let tab = 'today';
+let sorting = false;                // режим «Изменить порядок» на экране «Сегодня»
 const stats = { mode: 'month', action: '', monthOffset: 0 };
 let lastAdded = null;               // последняя отметка — для «Отменить» в тосте
 let currentDay = dayKey(Date.now());
@@ -311,7 +312,12 @@ function render() {
     history: 'История',
   };
   $('#title').textContent = titles[tab];
-  $('#addBtn').style.visibility = tab === 'today' ? 'visible' : 'hidden';
+  $('#addBtn').style.display = tab === 'today' && !sorting ? '' : 'none';
+  const sortBtn = $('#sortBtn');
+  sortBtn.style.display = tab === 'today' && (sorting || state.actions.length > 1) ? '' : 'none';
+  sortBtn.textContent = sorting ? 'Готово' : '⇅';
+  sortBtn.className = sorting ? 'pill-btn' : 'icon-btn';
+  sortBtn.setAttribute('aria-label', sorting ? 'Готово' : 'Изменить порядок');
   for (const t of ['today', 'stats', 'history']) $('#view-' + t).hidden = t !== tab;
   document.querySelectorAll('nav.tabs button').forEach((b) =>
     b.classList.toggle('active', b.dataset.tab === tab));
@@ -345,6 +351,20 @@ function renderToday() {
         <p><b>Действий пока нет</b><br>Добавьте то, что хотите считать, и задайте расписание.</p>
         <button class="btn" data-act="add">Добавить действие</button>
       </div>`;
+    return;
+  }
+
+  if (sorting) {
+    el.innerHTML = `
+      <p class="hint" style="margin:4px 0 10px">Перетащите действие за <b>≡</b>, чтобы изменить порядок</p>
+      <div class="card sort-list" id="sortList">${actions.map((a) => `
+        <div class="sort-row" data-id="${a.id}">
+          <span class="emoji">${esc(a.emoji)}</span>
+          <span class="grow">${esc(a.name)}<small>${esc(scheduleLabel(scheduleOf(a)))}</small></span>
+          <span class="handle" aria-label="Перетащить">≡</span>
+        </div>`).join('')}
+      </div>
+      <button class="btn wide" data-act="sortDone">Готово</button>`;
     return;
   }
 
@@ -694,6 +714,7 @@ function openMenu(id) {
     <button data-m="qty">Добавить количество…</button>
     <button data-m="undo" ${c ? '' : 'disabled'}>Отменить последнее${last ? ` (+${esc(withUnit(qty(last), a))})` : ''}</button>
     <button data-m="edit">Изменить</button>
+    ${state.actions.length > 1 ? '<button data-m="sort">Изменить порядок</button>' : ''}
     <button data-m="delete" class="danger">Удалить</button>`;
   items.onclick = (ev) => {
     const b = ev.target.closest('button[data-m]');
@@ -702,6 +723,7 @@ function openMenu(id) {
     if (b.dataset.m === 'qty') askQuantity(id);
     else if (b.dataset.m === 'undo') undoLast(id);
     else if (b.dataset.m === 'edit') openEditor(id);
+    else if (b.dataset.m === 'sort') setSorting(true);
     else deleteAction(id);
   };
   $('#menu').hidden = false;
@@ -1023,11 +1045,74 @@ $('#importFile').addEventListener('change', async (e) => {
 
 // ===== События =====
 $('#addBtn').addEventListener('click', () => openEditor(null));
+$('#sortBtn').addEventListener('click', () => setSorting(!sorting));
+
+function setSorting(on) {
+  sorting = on;
+  render();
+  window.scrollTo(0, 0);
+}
+
+// ===== Перетаскивание в режиме сортировки =====
+// Тянем за ≡ (у него touch-action: none — iOS не начинает прокрутку). Строка едет за пальцем,
+// а в DOM переставляется на место, над серединой которого палец. Порядок сохраняем при отпускании.
+let drag = null;
+
+function placeDragged(clientY) {
+  const row = drag.row;
+  row.style.transform = '';
+  const naturalTop = row.getBoundingClientRect().top;
+  row.style.transform = `translateY(${clientY - drag.grabOffset - naturalTop}px)`;
+}
+
+$('#view-today').addEventListener('pointerdown', (e) => {
+  const handle = e.target.closest('.handle');
+  if (!handle || drag) return;
+  const row = handle.closest('.sort-row');
+  e.preventDefault();
+  try { handle.setPointerCapture(e.pointerId); } catch (err) { /* без захвата тоже работает: события всплывают */ }
+  drag = { row, pointerId: e.pointerId, grabOffset: e.clientY - row.getBoundingClientRect().top };
+  row.classList.add('dragging');
+  if (navigator.vibrate) navigator.vibrate(8);
+});
+
+$('#view-today').addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  e.preventDefault();
+  const list = drag.row.parentElement;
+  const y = e.clientY;
+  let before = null;
+  for (const r of list.querySelectorAll('.sort-row:not(.dragging)')) {
+    const b = r.getBoundingClientRect();
+    if (y < b.top + b.height / 2) { before = r; break; }
+  }
+  if (before !== drag.row.nextElementSibling) list.insertBefore(drag.row, before);
+  // Автопрокрутка у краёв экрана
+  if (y < 90) window.scrollBy(0, -10);
+  else if (y > window.innerHeight - 130) window.scrollBy(0, 10);
+  placeDragged(y);
+});
+
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const list = drag.row.parentElement;
+  drag.row.classList.remove('dragging');
+  drag.row.style.transform = '';
+  drag = null;
+  [...list.querySelectorAll('.sort-row')].forEach((r, i) => {
+    const a = actionById(r.dataset.id);
+    if (a) a.order = i;
+  });
+  save();
+}
+$('#view-today').addEventListener('pointerup', endDrag);
+$('#view-today').addEventListener('pointercancel', endDrag);
 
 document.querySelector('nav.tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]');
   if (!b) return;
   tab = b.dataset.tab;
+  sorting = false;
   render();
   window.scrollTo(0, 0);
 });
@@ -1038,6 +1123,7 @@ $('#view-today').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]');
   if (act) {
     if (act.dataset.act === 'add') openEditor(null);
+    if (act.dataset.act === 'sortDone') setSorting(false);
     if (act.dataset.act === 'hideHint') { localStorage.setItem(HINT_KEY, '1'); render(); }
     return;
   }
