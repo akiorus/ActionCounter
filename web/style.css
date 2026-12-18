@@ -238,3 +238,12 @@ select.full { margin-bottom: 4px; }
 .bar.wide { width: 100%; margin-top: 8px; }
 .goal-row .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
 .legend i.dot { border-radius: 50%; width: 7px; height: 7px; vertical-align: 1px; }
+
+/* Поля степперов под большие числа (300, 1000, 30 000) */
+.stepper input { width: 84px; }
+.stepper > span { min-width: 0; flex: 1; padding-right: 8px; }
+
+/* Единицы измерения */
+.chips.units { grid-template-columns: repeat(4, 1fr); }
+.chips.units button { font-size: 14px; }
+.tile .count small + small { margin-left: 2px; }

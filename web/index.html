@@ -105,24 +105,44 @@
       </div>
       <p class="field-hint" id="edSchedHint" hidden></p>
 
+      <div class="field-label">Единица измерения</div>
+      <div class="chips units" id="edUnits">
+        <button type="button" data-unit="раз">раз</button><button type="button" data-unit="шт">шт</button>
+        <button type="button" data-unit="повт.">повт.</button><button type="button" data-unit="км">км</button>
+        <button type="button" data-unit="л">л</button><button type="button" data-unit="мин">мин</button>
+        <button type="button" data-unit="*">своя</button>
+      </div>
+      <input class="input" id="edUnitCustom" maxlength="12" placeholder="Своя единица, например «стр.» или «ккал»" hidden style="margin-top:8px">
+
       <div id="edPerDayBlock">
-        <div class="field-label">Сколько раз в запланированный день</div>
+        <div class="field-label">Норма на запланированный день</div>
         <div class="stepper">
-          <span>Раз в день</span>
+          <span>В день, <span class="unit-label">раз</span></span>
           <div class="ctrls">
             <button type="button" id="edPerDayMinus" aria-label="Меньше">−</button>
-            <input id="edPerDay" type="number" inputmode="numeric" min="1" max="99" value="1">
+            <input id="edPerDay" type="text" inputmode="decimal" value="1">
             <button type="button" id="edPerDayPlus" aria-label="Больше">+</button>
           </div>
         </div>
       </div>
 
+      <div class="field-label">Одно нажатие на плитку</div>
+      <div class="stepper">
+        <span>Добавляет, <span class="unit-label">раз</span></span>
+        <div class="ctrls">
+          <button type="button" id="edStepMinus" aria-label="Меньше">−</button>
+          <input id="edStep" type="text" inputmode="decimal" value="1">
+          <button type="button" id="edStepPlus" aria-label="Больше">+</button>
+        </div>
+      </div>
+      <p class="field-hint">Например, 10 повт. для отжиманий или 0,25 л для стакана воды. Любое другое число — через «⋯» → «Добавить количество…».</p>
+
       <div class="field-label">Цель на месяц</div>
       <div class="stepper">
-        <span>Отметок за месяц</span>
+        <span>За месяц, <span class="unit-label">раз</span></span>
         <div class="ctrls">
           <button type="button" id="edMonthMinus" aria-label="Меньше">−</button>
-          <input id="edMonth" type="number" inputmode="numeric" min="0" max="9999" value="0">
+          <input id="edMonth" type="text" inputmode="decimal" value="0">
           <button type="button" id="edMonthPlus" aria-label="Больше">+</button>
         </div>
       </div>

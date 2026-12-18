@@ -116,10 +116,39 @@ function buildIndex() {
     let m = idx.get(e.a);
     if (!m) { m = new Map(); idx.set(e.a, m); }
     const k = dayKey(e.t);
-    m.set(k, (m.get(k) || 0) + 1);
+    m.set(k, (m.get(k) || 0) + qty(e));
   }
   return idx;
 }
+
+/** Количество в отметке (старые отметки без n — это 1). */
+const qty = (e) => (e.n > 0 ? e.n : 1);
+
+/** Дробные количества (км, л): храним с точностью до сотых. */
+const round2 = (x) => Math.round(x * 100) / 100;
+const EPS = 1e-9;
+const fmtNum = (x) => round2(x).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+/** «5,5» / «5.5» / «1 000» → число. */
+const parseNum = (v) => parseFloat(String(v).replace(/[\s\u00a0]/g, '').replace(',', '.'));
+
+const UNITS = ['раз', 'шт', 'повт.', 'км', 'л', 'мин'];
+const unitOf = (a) => (a.unit && String(a.unit).trim()) || 'раз';
+/** Число с единицей; «раз» на плитках не пишем — и так понятно. */
+const withUnit = (x, a, keepRaz) => {
+  const u = unitOf(a);
+  return u === 'раз' && !keepRaz ? fmtNum(x) : `${fmtNum(x)} ${u}`;
+};
+
+/** Сколько разных дней с отметками в диапазоне. */
+function rangeDays(idx, id, from, to) {
+  const m = idx.get(id);
+  if (!m) return 0;
+  let n = 0;
+  for (const k of m.keys()) if (k >= from && k <= to) n++;
+  return n;
+}
+
+const stepOf = (a) => (a.step > 0 ? a.step : 1);
 
 const cnt = (idx, id, k) => (idx.get(id) && idx.get(id).get(k)) || 0;
 
@@ -138,7 +167,7 @@ function scheduleOf(a) {
 }
 
 /** Сколько раз в запланированный день (старое поле goal — дневная цель — переносится сюда). */
-const perDayOf = (a) => Math.max(1, a.perDay != null ? a.perDay : (a.goal || 1));
+const perDayOf = (a) => (a.perDay > 0 ? a.perDay : (a.goal > 0 ? a.goal : 1));
 
 function isScheduledOn(a, k) {
   const s = scheduleOf(a);
@@ -156,8 +185,8 @@ function isScheduledOn(a, k) {
 function autoMonthGoal(a, y, m0) {
   const s = scheduleOf(a);
   const keys = monthKeys(y, m0);
-  if (s.type === 'weekly') return Math.round((s.times * keys.length) / 7);
-  return keys.filter((k) => isScheduledOn(a, k)).length * perDayOf(a);
+  if (s.type === 'weekly') return Math.round((s.times * keys.length) / 7) * perDayOf(a);
+  return round2(keys.filter((k) => isScheduledOn(a, k)).length * perDayOf(a));
 }
 
 const monthGoalOf = (a, y, m0) => (a.monthGoal > 0 ? a.monthGoal : autoMonthGoal(a, y, m0));
@@ -166,17 +195,17 @@ const monthGoalOf = (a, y, m0) => (a.monthGoal > 0 ? a.monthGoal : autoMonthGoal
 function plannedUpTo(a, y, m0, uptoKey) {
   const keys = monthKeys(y, m0);
   const past = keys.filter((k) => k <= uptoKey);
-  if (a.monthGoal > 0) return Math.round((a.monthGoal * past.length) / keys.length);
+  if (a.monthGoal > 0) return round2((a.monthGoal * past.length) / keys.length);
   const s = scheduleOf(a);
-  if (s.type === 'weekly') return Math.round((s.times * past.length) / 7);
-  return past.filter((k) => isScheduledOn(a, k)).length * perDayOf(a);
+  if (s.type === 'weekly') return Math.round((s.times * past.length) / 7) * perDayOf(a);
+  return round2(past.filter((k) => isScheduledOn(a, k)).length * perDayOf(a));
 }
 
 function inPlanToday(a, idx) {
   const s = scheduleOf(a);
   if (s.type === 'weekly') {
     const [f, t] = weekBounds(currentDay);
-    return rangeCount(idx, a.id, f, t) < s.times || cnt(idx, a.id, currentDay) > 0;
+    return rangeDays(idx, a.id, f, t) < s.times || cnt(idx, a.id, currentDay) > 0;
   }
   return isScheduledOn(a, currentDay);
 }
@@ -219,7 +248,7 @@ function streakOf(a, idx) {
     for (let i = 0; i < 260; i++) {
       const [f, t] = weekBounds(dayKey(addDays(today, -7 * i)));
       if (t < created) break;
-      if (rangeCount(idx, a.id, f, t) >= s.times) n++;
+      if (rangeDays(idx, a.id, f, t) >= s.times) n++;
       else if (i === 0) continue;
       else break;
     }
@@ -230,7 +259,7 @@ function streakOf(a, idx) {
     const k = dayKey(addDays(today, -i));
     if (k < created) break;
     if (!isScheduledOn(a, k)) continue;
-    if (cnt(idx, a.id, k) >= per) n++;
+    if (cnt(idx, a.id, k) + EPS >= per) n++;
     else if (i === 0) continue;
     else break;
   }
@@ -238,15 +267,16 @@ function streakOf(a, idx) {
 }
 
 // ===== Действия пользователя =====
-function increment(id) {
+function increment(id, amount) {
   const a = actionById(id);
   if (!a) return;
+  const n = Math.max(0.01, round2(amount || stepOf(a)));
   const t = Date.now();
-  state.events.push({ a: id, t });
+  state.events.push(n !== 1 ? { a: id, t, n } : { a: id, t });
   save();
   lastAdded = { a: id, t };
   render();
-  showToast(`+1  ${a.emoji} ${a.name}`);
+  showToast(`+${withUnit(n, a)}  ${a.emoji} ${a.name}`);
   if (navigator.vibrate) navigator.vibrate(10);
 }
 
@@ -332,15 +362,15 @@ function renderToday() {
     const s = scheduleOf(a);
     const c = cnt(idx, a.id, currentDay);
     const per = perDayOf(a);
-    const done = inPlan && (s.type === 'weekly' ? c > 0 : c >= per);
+    const done = inPlan && c + EPS >= per;
     const mCount = rangeCount(idx, a.id, mFrom, mTo);
     const mGoal = monthGoalOf(a, y, m0);
 
     let sub;
     if (s.type === 'weekly') {
       const [f, t] = weekBounds(currentDay);
-      const wc = rangeCount(idx, a.id, f, t);
-      sub = inPlan ? `за неделю ${wc} из ${s.times}` : `план недели выполнен ✓`;
+      const wd = rangeDays(idx, a.id, f, t);
+      sub = inPlan ? `за неделю ${wd} из ${s.times} ${plural(s.times, 'дня', 'дней', 'дней')}` : `план недели выполнен ✓`;
     } else if (inPlan) {
       sub = s.type === 'daily' ? '' : scheduleLabel(s);
     } else {
@@ -354,17 +384,17 @@ function renderToday() {
         <button class="more" data-more="${a.id}" aria-label="Меню">⋯</button>
         <div class="emoji">${esc(a.emoji)}</div>
         <div class="name">${esc(a.name)}</div>
-        <div class="count">${c}${per > 1 && s.type !== 'weekly' ? ` <small>/ ${per}</small>` : ''}</div>
+        <div class="count">${fmtNum(c)}${per !== 1 ? ` <small>/ ${fmtNum(per)}</small>` : ''}${unitOf(a) !== 'раз' ? ` <small>${esc(unitOf(a))}</small>` : ''}</div>
         ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
         ${mGoal > 0 ? `
           <div class="bar"><i style="width:${Math.min(100, (mCount / mGoal) * 100)}%"></i></div>
-          <div class="month">${esc(mName)}: ${mCount} / ${mGoal}</div>` : ''}
+          <div class="month">${esc(mName)}: ${fmtNum(mCount)} / ${esc(withUnit(mGoal, a))}</div>` : ''}
       </div>`;
   };
 
   const doneCount = planned.filter((a) => {
     const c = cnt(idx, a.id, currentDay);
-    return scheduleOf(a).type === 'weekly' ? c > 0 : c >= perDayOf(a);
+    return c + EPS >= perDayOf(a);
   }).length;
 
   let html = installHint();
@@ -378,7 +408,7 @@ function renderToday() {
     html += `<div class="section-title"><span>Не сегодня</span><span>можно отметить сверх плана</span></div>
       <div class="grid">${others.map((a) => tile(a, false)).join('')}</div>`;
   }
-  html += `<p class="hint">Тап — +1 · «⋯» — отменить, изменить, удалить</p>`;
+  html += `<p class="hint">Тап — добавить шаг (по умолчанию +1) · «⋯» — своё количество, отменить, изменить</p>`;
   el.innerHTML = html;
 }
 
@@ -409,7 +439,7 @@ function renderStats() {
     per[k] = {};
     for (const a of shown) {
       const c = cnt(idx, a.id, k);
-      if (c) per[k][a.id] = c;
+      if (c) per[k][a.id] = sel ? c : 1;     // разные единицы не складываем: для всех — «сделано / нет»
     }
   }
   const totals = dayKeys.map((k) => Object.values(per[k]).reduce((s, v) => s + v, 0));
@@ -429,21 +459,27 @@ function renderStats() {
     : '';
 
   // Итоги
-  const rows = [['Всего отметок', String(total)]];
-  if (pastKeys.length) {
-    rows.push(['В среднем за день', (total / pastKeys.length).toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })]);
+  const rows = [];
+  const avg = pastKeys.length ? (total / pastKeys.length).toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) : null;
+  const bestDate = bestI >= 0 ? fmtShort.format(keyToDate(dayKeys[bestI])) : '';
+  if (sel) {
+    rows.push(['Всего', withUnit(total, sel, true)]);
+    if (avg) rows.push(['В среднем за день', `${avg} ${unitOf(sel)}`]);
+    if (bestI >= 0) rows.push(['Лучший день', `${withUnit(totals[bestI], sel, true)} — ${bestDate}`]);
+  } else {
+    if (avg) rows.push(['Действий в среднем за день', avg]);
+    if (bestI >= 0) rows.push(['Больше всего действий', `${totals[bestI]} — ${bestDate}`]);
   }
-  if (bestI >= 0) rows.push(['Лучший день', `${totals[bestI]} — ${fmtShort.format(keyToDate(dayKeys[bestI]))}`]);
 
   if (sel) {
     const s = scheduleOf(sel);
-    rows.push(['Расписание', scheduleLabel(s) + (s.type !== 'weekly' && perDayOf(sel) > 1 ? `, по ${perDayOf(sel)}` : '')]);
+    rows.push(['Расписание', scheduleLabel(s) + (perDayOf(sel) !== 1 || unitOf(sel) !== 'раз' ? `, по ${withUnit(perDayOf(sel), sel, true)}` : '')]);
     if (s.type === 'weekly') {
       const weeks = new Map();
       for (const k of pastKeys) { const [f, t] = weekBounds(k); weeks.set(f, t); }
       let met = 0, considered = 0;
       for (const [f, t] of weeks) {
-        const ok = rangeCount(idx, sel.id, f, t) >= s.times;
+        const ok = rangeDays(idx, sel.id, f, t) >= s.times;
         if (ok) met++;
         if (ok || t < currentDay) considered++;
       }
@@ -453,8 +489,8 @@ function renderStats() {
     } else {
       const p = perDayOf(sel);
       const plannedDays = pastKeys.filter((k) => isScheduledOn(sel, k) && k >= dayKey(sel.createdAt || 0));
-      const doneDays = plannedDays.filter((k) => cnt(idx, sel.id, k) >= p);
-      const considered = plannedDays.filter((k) => k < currentDay || cnt(idx, sel.id, k) >= p).length;
+      const doneDays = plannedDays.filter((k) => cnt(idx, sel.id, k) + EPS >= p);
+      const considered = plannedDays.filter((k) => k < currentDay || cnt(idx, sel.id, k) + EPS >= p).length;
       rows.push(['Выполнено по плану', `${doneDays.length} из ${considered} ${plural(considered, 'дня', 'дней', 'дней')}`]);
       const st = streakOf(sel, idx);
       rows.push(['Серия', `${st} ${plural(st, 'день', 'дня', 'дней')} подряд`]);
@@ -473,19 +509,19 @@ function renderStats() {
       let note = '';
       if (g && isCurrent) {
         const plan = plannedUpTo(a, monthY, monthM0, currentDay);
-        const diff = c - plan;
+        const diff = round2(c - plan);
         note = diff >= 0
-          ? `к сегодня по плану ${plan} · ${diff > 0 ? `опережаете на ${diff}` : 'идёте по плану'}`
-          : `к сегодня по плану ${plan} · отстаёте на ${-diff}`;
+          ? `к сегодня по плану ${fmtNum(plan)} · ${diff > 0 ? `опережаете на ${withUnit(diff, a)}` : 'идёте по плану'}`
+          : `к сегодня по плану ${fmtNum(plan)} · отстаёте на ${withUnit(-diff, a)}`;
       } else if (g) {
-        note = c >= g ? 'цель выполнена ✓' : `не хватило ${g - c}`;
+        note = c + EPS >= g ? 'цель выполнена ✓' : `не хватило ${withUnit(g - c, a)}`;
       }
       return `
         <div class="goal-row" style="--c:${a.color}">
           <div class="goal-top">
             <span>${esc(a.emoji)}</span>
             <span class="grow">${esc(a.name)}</span>
-            <span class="val">${c}${g ? ` / ${g}` : ''}</span>
+            <span class="val">${fmtNum(c)}${g ? ` / ${esc(withUnit(g, a))}` : (unitOf(a) !== 'раз' ? ` ${esc(unitOf(a))}` : '')}</span>
             ${g ? `<span class="pct">${pct}%</span>` : ''}
           </div>
           ${g ? `<div class="bar wide"><i style="width:${Math.min(100, pct)}%"></i></div>` : ''}
@@ -591,7 +627,7 @@ function renderHistory() {
     const k = dayKey(e.t);
     if (!byDay.has(k)) byDay.set(k, {});
     const m = byDay.get(k);
-    m[e.a] = (m[e.a] || 0) + 1;
+    m[e.a] = (m[e.a] || 0) + qty(e);
   }
   if (!byDay.size) {
     el.innerHTML = tools + `
@@ -606,15 +642,16 @@ function renderHistory() {
     const total = Object.values(m).reduce((s, v) => s + v, 0);
     const rows = order.filter((a) => m[a.id]).map((a) => {
       const p = perDayOf(a);
-      const showPer = p > 1 && scheduleOf(a).type !== 'weekly';
+      const showPer = p !== 1;
       return `
       <div class="row">
         <span>${esc(a.emoji)}</span>
         <span class="grow">${esc(a.name)}</span>
-        <span class="val" style="color:${a.color}">${m[a.id]}${showPer ? ` / ${p}` : ''}</span>
+        <span class="val" style="color:${a.color}">${fmtNum(m[a.id])}${showPer ? ` / ${fmtNum(p)}` : ''}${unitOf(a) !== 'раз' ? ` ${esc(unitOf(a))}` : ''}</span>
       </div>`;
     }).join('');
-    return `<div class="section-title"><span>${esc(cap(fmtDay.format(keyToDate(k))))}</span><span>всего ${total}</span></div>
+    const nAct = order.filter((a) => m[a.id]).length;
+    return `<div class="section-title"><span>${esc(cap(fmtDay.format(keyToDate(k))))}</span><span>${nAct} ${plural(nAct, 'действие', 'действия', 'действий')}</span></div>
       <div class="card">${rows}</div>`;
   }).join('');
 }
@@ -646,21 +683,38 @@ function openMenu(id) {
   const a = actionById(id);
   if (!a) return;
   const c = cnt(buildIndex(), id, currentDay);
+  let last = null;
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const e = state.events[i];
+    if (e.a === id && dayKey(e.t) === currentDay) { last = e; break; }
+  }
   const items = $('#menuItems');
   items.innerHTML = `
     <div class="title">${esc(a.emoji)} ${esc(a.name)} — сегодня ${c}<br>${esc(scheduleLabel(scheduleOf(a)))}</div>
-    <button data-m="undo" ${c ? '' : 'disabled'}>Отменить последнее</button>
+    <button data-m="qty">Добавить количество…</button>
+    <button data-m="undo" ${c ? '' : 'disabled'}>Отменить последнее${last ? ` (+${esc(withUnit(qty(last), a))})` : ''}</button>
     <button data-m="edit">Изменить</button>
     <button data-m="delete" class="danger">Удалить</button>`;
   items.onclick = (ev) => {
     const b = ev.target.closest('button[data-m]');
     if (!b || b.disabled) return;
     closeMenu();
-    if (b.dataset.m === 'undo') undoLast(id);
+    if (b.dataset.m === 'qty') askQuantity(id);
+    else if (b.dataset.m === 'undo') undoLast(id);
     else if (b.dataset.m === 'edit') openEditor(id);
     else deleteAction(id);
   };
   $('#menu').hidden = false;
+}
+
+function askQuantity(id) {
+  const a = actionById(id);
+  if (!a) return;
+  const answer = prompt(`${a.emoji} ${a.name}\nСколько добавить (${unitOf(a)})?`, fmtNum(stepOf(a)));
+  if (answer == null) return;
+  const n = round2(parseNum(answer));
+  if (!Number.isFinite(n) || n <= 0) { alert('Нужно число больше нуля, например 25 или 5,5.'); return; }
+  increment(id, Math.min(n, 1000000));
 }
 
 function closeMenu() { $('#menu').hidden = true; }
@@ -678,6 +732,8 @@ const ed = {
   start: '',
   times: 1,
   perDay: 1,
+  step: 1,
+  unit: 'раз',
   monthManual: null,     // null — цель из расписания
 };
 
@@ -694,6 +750,9 @@ function openEditor(id) {
   ed.start = s.type === 'interval' ? s.start : currentDay;
   ed.times = s.type === 'weekly' ? s.times : 1;
   ed.perDay = editing ? perDayOf(editing) : 1;
+  ed.step = editing ? stepOf(editing) : 1;
+  ed.unit = editing ? unitOf(editing) : 'раз';
+  $('#edUnitCustom').value = UNITS.includes(ed.unit) ? '' : ed.unit;
   ed.monthManual = editing && editing.monthGoal > 0 ? editing.monthGoal : null;
   renderPickers();
   updateEditor();
@@ -725,7 +784,6 @@ function updateEditor() {
   $('#edPanelWeekdays').hidden = ed.type !== 'weekdays';
   $('#edPanelInterval').hidden = ed.type !== 'interval';
   $('#edPanelWeekly').hidden = ed.type !== 'weekly';
-  $('#edPerDayBlock').hidden = ed.type === 'weekly';
 
   document.querySelectorAll('#edDays button').forEach((b) =>
     b.classList.toggle('active', ed.days.has(Number(b.dataset.d))));
@@ -734,7 +792,13 @@ function updateEditor() {
   $('#edStart').value = ed.start || currentDay;
   $('#edTimes').value = ed.times;
   $('#edTimesText').textContent = `${ed.times} ${plural(ed.times, 'раз', 'раза', 'раз')} в неделю`;
-  $('#edPerDay').value = ed.perDay;
+  $('#edPerDay').value = fmtNum(ed.perDay);
+  $('#edStep').value = fmtNum(ed.step);
+  const custom = !UNITS.includes(ed.unit);
+  document.querySelectorAll('#edUnits button').forEach((b) =>
+    b.classList.toggle('active', b.dataset.unit === (custom ? '*' : ed.unit)));
+  $('#edUnitCustom').hidden = !custom;
+  document.querySelectorAll('.unit-label').forEach((el) => { el.textContent = ed.unit; });
 
   // Ближайшие даты
   const tmp = { schedule: editorSchedule(), perDay: ed.perDay };
@@ -756,10 +820,10 @@ function updateEditor() {
   const d = keyToDate(currentDay);
   const auto = autoMonthGoal(tmp, d.getFullYear(), d.getMonth());
   const mName = monthTitle(d.getFullYear(), d.getMonth()).toLowerCase();
-  $('#edMonth').value = ed.monthManual != null ? ed.monthManual : auto;
+  $('#edMonth').value = fmtNum(ed.monthManual != null ? ed.monthManual : auto);
   $('#edMonthNote').innerHTML = ed.monthManual != null
-    ? `Задана вручную. По расписанию на ${mName} было бы ${auto}. <button type="button" class="link" id="edMonthReset">Вернуть расчёт</button>`
-    : `Считается по расписанию: на ${mName} — ${auto}. Можно поправить.`;
+    ? `Задана вручную. По расписанию на ${mName} было бы ${fmtNum(auto)} ${esc(ed.unit)}. <button type="button" class="link" id="edMonthReset">Вернуть расчёт</button>`
+    : `Считается по расписанию: на ${mName} — ${fmtNum(auto)} ${esc(ed.unit)}. Можно поправить.`;
 
   // Готово
   const nameOk = !!$('#edName').value.trim();
@@ -799,19 +863,47 @@ $('#edDayPresets').addEventListener('click', (e) => {
 const STEPPERS = {
   Every: ['every', 2, 60],
   Times: ['times', 1, 7],
-  PerDay: ['perDay', 1, 99],
+  PerDay: ['perDay', 0.01, 100000],
+  Step: ['step', 0.01, 10000],
 };
 for (const [name, [prop, min, max]] of Object.entries(STEPPERS)) {
-  $('#ed' + name).addEventListener('change', (e) => { ed[prop] = clampInt(e.target.value, min, max, min); updateEditor(); });
-  $('#ed' + name + 'Minus').addEventListener('click', () => { ed[prop] = Math.max(min, ed[prop] - 1); updateEditor(); });
-  $('#ed' + name + 'Plus').addEventListener('click', () => { ed[prop] = Math.min(max, ed[prop] + 1); updateEditor(); });
+  const isInt = Number.isInteger(min);
+  const norm = (x) => Math.max(min, Math.min(max, isInt ? Math.round(x) : round2(x)));
+  $('#ed' + name).addEventListener('change', (e) => {
+    const v = parseNum(e.target.value);
+    ed[prop] = norm(Number.isFinite(v) ? v : min);
+    updateEditor();
+  });
+  // ±1, но из дробного (0,25) «−» ведёт к минимуму, а не в ноль
+  $('#ed' + name + 'Minus').addEventListener('click', () => { ed[prop] = norm(ed[prop] > 1 ? ed[prop] - 1 : min); updateEditor(); });
+  $('#ed' + name + 'Plus').addEventListener('click', () => { ed[prop] = norm(ed[prop] < 1 && !isInt ? 1 : ed[prop] + 1); updateEditor(); });
 }
+$('#edUnits').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-unit]');
+  if (!b) return;
+  if (b.dataset.unit === '*') {
+    ed.unit = $('#edUnitCustom').value.trim() || 'ед.';
+    updateEditor();
+    $('#edUnitCustom').focus();
+    return;
+  }
+  ed.unit = b.dataset.unit;
+  updateEditor();
+});
+$('#edUnitCustom').addEventListener('input', (e) => {
+  ed.unit = e.target.value.trim() || 'ед.';
+  if (UNITS.includes(ed.unit)) ed.unit += ' ';   // не «перепрыгивать» на кнопку, пока человек печатает
+  document.querySelectorAll('.unit-label').forEach((el) => { el.textContent = ed.unit; });
+});
 $('#edStart').addEventListener('change', (e) => { ed.start = e.target.value || currentDay; updateEditor(); });
 
-const currentMonthValue = () => clampInt($('#edMonth').value, 0, 9999, 0);
+const currentMonthValue = () => {
+  const v = parseNum($('#edMonth').value);
+  return Number.isFinite(v) ? Math.max(0, Math.min(10000000, round2(v))) : 0;
+};
 $('#edMonth').addEventListener('change', () => { ed.monthManual = currentMonthValue(); updateEditor(); });
 $('#edMonthMinus').addEventListener('click', () => { ed.monthManual = Math.max(0, currentMonthValue() - 1); updateEditor(); });
-$('#edMonthPlus').addEventListener('click', () => { ed.monthManual = Math.min(9999, currentMonthValue() + 1); updateEditor(); });
+$('#edMonthPlus').addEventListener('click', () => { ed.monthManual = Math.min(10000000, currentMonthValue() + 1); updateEditor(); });
 $('#edMonthNote').addEventListener('click', (e) => {
   if (e.target.id === 'edMonthReset') { ed.monthManual = null; updateEditor(); }
 });
@@ -840,7 +932,9 @@ $('#editorForm').addEventListener('submit', (e) => {
     emoji: raw ? firstGrapheme(raw) : '✅',
     color: ed.color,
     schedule: editorSchedule(),
-    perDay: ed.type === 'weekly' ? 1 : ed.perDay,
+    perDay: ed.perDay,
+    step: ed.step,
+    unit: ed.unit.trim() || 'раз',
     monthGoal: ed.monthManual != null ? ed.monthManual : null,
   };
   if (editing) {
@@ -880,7 +974,7 @@ async function shareOrDownload(filename, mime, content) {
 const csvField = (s) => (/[;"\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
 
 function exportCSV() {
-  const lines = ['Дата;Время;Действие;Эмодзи'];
+  const lines = ['Дата;Время;Действие;Эмодзи;Количество;Единица'];
   const evs = [...state.events].sort((a, b) => a.t - b.t);
   for (const e of evs) {
     const a = actionById(e.a);
@@ -891,6 +985,8 @@ function exportCSV() {
       `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
       csvField(a.name),
       csvField(a.emoji),
+      String(round2(qty(e))).replace('.', ','),
+      csvField(unitOf(a)),
     ].join(';'));
   }
   // BOM + «;» — чтобы Excel сразу открыл кириллицу и разложил по колонкам.
