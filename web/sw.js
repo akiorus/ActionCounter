@@ -1,6 +1,6 @@
 // Service worker: приложение открывается и без интернета.
 // Стратегия «сначала сеть»: обновления прилетают сразу, без сети — из кэша.
-const CACHE = 'actioncounter-v1';
+const CACHE = 'actioncounter-v2';
 const ASSETS = [
   './',
   'index.html',

@@ -56,15 +56,77 @@
       <div class="field-label">Название</div>
       <input class="input" id="edName" maxlength="40" placeholder="Например, «Стакан воды»">
 
-      <div class="field-label">Цель на день</div>
-      <div class="stepper">
-        <span id="edGoalText">Без цели</span>
-        <div class="ctrls">
-          <button type="button" id="edGoalMinus" aria-label="Меньше">−</button>
-          <input id="edGoal" type="number" inputmode="numeric" min="0" max="999" value="0">
-          <button type="button" id="edGoalPlus" aria-label="Больше">+</button>
+      <div class="field-label">Расписание</div>
+      <div class="seg small" id="edSchedType">
+        <button type="button" data-st="daily">Ежедневно</button>
+        <button type="button" data-st="weekdays">Дни недели</button>
+        <button type="button" data-st="interval">Интервал</button>
+        <button type="button" data-st="weekly">N в неделю</button>
+      </div>
+
+      <div id="edPanelWeekdays" hidden>
+        <div class="chips" id="edDays">
+          <button type="button" data-d="1">Пн</button><button type="button" data-d="2">Вт</button>
+          <button type="button" data-d="3">Ср</button><button type="button" data-d="4">Чт</button>
+          <button type="button" data-d="5">Пт</button><button type="button" data-d="6">Сб</button>
+          <button type="button" data-d="7">Вс</button>
+        </div>
+        <div class="presets" id="edDayPresets">
+          <button type="button" data-preset="work">Будни</button>
+          <button type="button" data-preset="weekend">Выходные</button>
+          <button type="button" data-preset="all">Все дни</button>
         </div>
       </div>
+
+      <div id="edPanelInterval" hidden>
+        <div class="stepper">
+          <span id="edEveryText">Через день</span>
+          <div class="ctrls">
+            <button type="button" id="edEveryMinus" aria-label="Меньше">−</button>
+            <input id="edEvery" type="number" inputmode="numeric" min="2" max="60" value="2">
+            <button type="button" id="edEveryPlus" aria-label="Больше">+</button>
+          </div>
+        </div>
+        <label class="stepper date-row">
+          <span>Начиная с</span>
+          <input id="edStart" type="date">
+        </label>
+      </div>
+
+      <div id="edPanelWeekly" hidden>
+        <div class="stepper">
+          <span id="edTimesText">1 раз в неделю</span>
+          <div class="ctrls">
+            <button type="button" id="edTimesMinus" aria-label="Меньше">−</button>
+            <input id="edTimes" type="number" inputmode="numeric" min="1" max="7" value="1">
+            <button type="button" id="edTimesPlus" aria-label="Больше">+</button>
+          </div>
+        </div>
+      </div>
+      <p class="field-hint" id="edSchedHint" hidden></p>
+
+      <div id="edPerDayBlock">
+        <div class="field-label">Сколько раз в запланированный день</div>
+        <div class="stepper">
+          <span>Раз в день</span>
+          <div class="ctrls">
+            <button type="button" id="edPerDayMinus" aria-label="Меньше">−</button>
+            <input id="edPerDay" type="number" inputmode="numeric" min="1" max="99" value="1">
+            <button type="button" id="edPerDayPlus" aria-label="Больше">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field-label">Цель на месяц</div>
+      <div class="stepper">
+        <span>Отметок за месяц</span>
+        <div class="ctrls">
+          <button type="button" id="edMonthMinus" aria-label="Меньше">−</button>
+          <input id="edMonth" type="number" inputmode="numeric" min="0" max="9999" value="0">
+          <button type="button" id="edMonthPlus" aria-label="Больше">+</button>
+        </div>
+      </div>
+      <p class="field-hint" id="edMonthNote"></p>
 
       <div class="field-label">Значок</div>
       <input class="input" id="edEmoji" maxlength="8" placeholder="Свой эмодзи">

@@ -1,19 +1,25 @@
 'use strict';
 
 // ===== Данные =====
-// Всё хранится в localStorage телефона: { actions: [...], events: [{a: id, t: ms}] }
+// localStorage телефона: { actions: [...], events: [{a: id, t: ms}] }
+// action: { id, name, emoji, color, order, createdAt,
+//           schedule: {type:'daily'} | {type:'weekdays', days:[1..7]} |
+//                     {type:'interval', every:N, start:'YYYY-MM-DD'} | {type:'weekly', times:N},
+//           perDay: сколько раз в запланированный день (>=1),
+//           monthGoal: null — цель на месяц из расписания, число — задана вручную }
 const STORE_KEY = 'actioncounter.v1';
 const HINT_KEY = 'actioncounter.installHintHidden';
 const PALETTE = ['#0a84ff', '#30d158', '#ff9f0a', '#ff375f', '#bf5af2',
                  '#ff453a', '#40c8e0', '#5e5ce6', '#66d4cf', '#ac8e68'];
 const EMOJI = ['✅', '💧', '☕️', '🚶', '🏃', '💪', '📖', '🧘',
                '🍎', '🚭', '📞', '✉️', '💊', '🦷', '😴', '🎯'];
+const WD = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 const $ = (sel) => document.querySelector(sel);
 
 let state = load();
 let tab = 'today';
-const stats = { days: 7, action: '' };
+const stats = { mode: 'month', action: '', monthOffset: 0 };
 let lastAdded = null;               // последняя отметка — для «Отменить» в тосте
 let currentDay = dayKey(Date.now());
 
@@ -55,12 +61,29 @@ function addDays(date, n) {
   return d;
 }
 
+const daysBetween = (k1, k2) => Math.round((keyToDate(k2) - keyToDate(k1)) / 864e5);
+const isoWeekday = (date) => ((date.getDay() + 6) % 7) + 1;      // Пн = 1 … Вс = 7
+
+function monthKeys(y, m0) {
+  const n = new Date(y, m0 + 1, 0).getDate();
+  return Array.from({ length: n }, (_, i) => dayKey(new Date(y, m0, i + 1)));
+}
+
+function weekBounds(k) {
+  const d = keyToDate(k);
+  const start = addDays(d, -(isoWeekday(d) - 1));
+  return [dayKey(start), dayKey(addDays(start, 6))];
+}
+
 const fmtTitle = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
 const fmtDay = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 const fmtShort = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
+const fmtNext = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
 const fmtWeekday = new Intl.DateTimeFormat('ru-RU', { weekday: 'short' });
+const fmtMonth = new Intl.DateTimeFormat('ru-RU', { month: 'long' });
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const monthTitle = (y, m0) => cap(fmtMonth.format(new Date(y, m0, 1)));
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) =>
@@ -86,14 +109,135 @@ function plural(n, one, few, many) {
 const sortedActions = () => [...state.actions].sort((a, b) => a.order - b.order);
 const actionById = (id) => state.actions.find((a) => a.id === id);
 
-function countsFor(day) {
-  const m = {};
+/** Индекс: действие → (день → число отметок). Строится один раз на отрисовку. */
+function buildIndex() {
+  const idx = new Map();
   for (const e of state.events) {
-    if (dayKey(e.t) === day) m[e.a] = (m[e.a] || 0) + 1;
+    let m = idx.get(e.a);
+    if (!m) { m = new Map(); idx.set(e.a, m); }
+    const k = dayKey(e.t);
+    m.set(k, (m.get(k) || 0) + 1);
   }
-  return m;
+  return idx;
 }
 
+const cnt = (idx, id, k) => (idx.get(id) && idx.get(id).get(k)) || 0;
+
+function rangeCount(idx, id, from, to) {
+  const m = idx.get(id);
+  if (!m) return 0;
+  let n = 0;
+  for (const [k, v] of m) if (k >= from && k <= to) n += v;
+  return n;
+}
+
+// ===== Расписание и цели =====
+function scheduleOf(a) {
+  const s = a.schedule;
+  return s && s.type ? s : { type: 'daily' };
+}
+
+/** Сколько раз в запланированный день (старое поле goal — дневная цель — переносится сюда). */
+const perDayOf = (a) => Math.max(1, a.perDay != null ? a.perDay : (a.goal || 1));
+
+function isScheduledOn(a, k) {
+  const s = scheduleOf(a);
+  switch (s.type) {
+    case 'weekdays': return s.days.includes(isoWeekday(keyToDate(k)));
+    case 'interval': {
+      const diff = daysBetween(s.start, k);
+      return diff >= 0 && diff % s.every === 0;
+    }
+    default: return true;     // daily; weekly — гибко, любой день
+  }
+}
+
+/** Цель на месяц по расписанию: запланированные дни × раз в день (недельное — N × дней/7). */
+function autoMonthGoal(a, y, m0) {
+  const s = scheduleOf(a);
+  const keys = monthKeys(y, m0);
+  if (s.type === 'weekly') return Math.round((s.times * keys.length) / 7);
+  return keys.filter((k) => isScheduledOn(a, k)).length * perDayOf(a);
+}
+
+const monthGoalOf = (a, y, m0) => (a.monthGoal > 0 ? a.monthGoal : autoMonthGoal(a, y, m0));
+
+/** Сколько должно быть по плану к дню uptoKey включительно (чтобы видеть «отстаю/опережаю»). */
+function plannedUpTo(a, y, m0, uptoKey) {
+  const keys = monthKeys(y, m0);
+  const past = keys.filter((k) => k <= uptoKey);
+  if (a.monthGoal > 0) return Math.round((a.monthGoal * past.length) / keys.length);
+  const s = scheduleOf(a);
+  if (s.type === 'weekly') return Math.round((s.times * past.length) / 7);
+  return past.filter((k) => isScheduledOn(a, k)).length * perDayOf(a);
+}
+
+function inPlanToday(a, idx) {
+  const s = scheduleOf(a);
+  if (s.type === 'weekly') {
+    const [f, t] = weekBounds(currentDay);
+    return rangeCount(idx, a.id, f, t) < s.times || cnt(idx, a.id, currentDay) > 0;
+  }
+  return isScheduledOn(a, currentDay);
+}
+
+function nextScheduled(a, fromKey) {
+  if (scheduleOf(a).type === 'weekly') return null;
+  const from = keyToDate(fromKey);
+  for (let i = 1; i <= 400; i++) {
+    const k = dayKey(addDays(from, i));
+    if (isScheduledOn(a, k)) return k;
+  }
+  return null;
+}
+
+function scheduleLabel(s) {
+  switch (s.type) {
+    case 'weekdays': {
+      const d = [...s.days].sort((x, y) => x - y).join(',');
+      if (d === '1,2,3,4,5,6,7') return 'Каждый день';
+      if (d === '1,2,3,4,5') return 'По будням';
+      if (d === '6,7') return 'По выходным';
+      return s.days.slice().sort((x, y) => x - y).map((n) => WD[n - 1]).join(', ');
+    }
+    case 'interval':
+      return s.every === 2 ? 'Через день' : `Раз в ${s.every} ${plural(s.every, 'день', 'дня', 'дней')}`;
+    case 'weekly':
+      return `${s.times} ${plural(s.times, 'раз', 'раза', 'раз')} в неделю`;
+    default:
+      return 'Каждый день';
+  }
+}
+
+/** Серия: сколько запланированных дней (или недель) подряд план выполнен. Сегодня/эта неделя не рвут серию. */
+function streakOf(a, idx) {
+  const s = scheduleOf(a);
+  const created = dayKey(a.createdAt || 0);
+  const today = keyToDate(currentDay);
+  let n = 0;
+  if (s.type === 'weekly') {
+    for (let i = 0; i < 260; i++) {
+      const [f, t] = weekBounds(dayKey(addDays(today, -7 * i)));
+      if (t < created) break;
+      if (rangeCount(idx, a.id, f, t) >= s.times) n++;
+      else if (i === 0) continue;
+      else break;
+    }
+    return n;
+  }
+  const per = perDayOf(a);
+  for (let i = 0; i < 1000; i++) {
+    const k = dayKey(addDays(today, -i));
+    if (k < created) break;
+    if (!isScheduledOn(a, k)) continue;
+    if (cnt(idx, a.id, k) >= per) n++;
+    else if (i === 0) continue;
+    else break;
+  }
+  return n;
+}
+
+// ===== Действия пользователя =====
 function increment(id) {
   const a = actionById(id);
   if (!a) return;
@@ -168,97 +312,214 @@ function renderToday() {
     el.innerHTML = installHint() + `
       <div class="empty">
         <div class="big">👆</div>
-        <p><b>Действий пока нет</b><br>Добавьте то, что хотите считать за день.</p>
+        <p><b>Действий пока нет</b><br>Добавьте то, что хотите считать, и задайте расписание.</p>
         <button class="btn" data-act="add">Добавить действие</button>
       </div>`;
     return;
   }
-  const counts = countsFor(currentDay);
-  const tiles = actions.map((a) => {
-    const c = counts[a.id] || 0;
-    const met = a.goal > 0 && c >= a.goal;
+
+  const idx = buildIndex();
+  const d = keyToDate(currentDay);
+  const y = d.getFullYear(), m0 = d.getMonth();
+  const mKeys = monthKeys(y, m0);
+  const mFrom = mKeys[0], mTo = mKeys[mKeys.length - 1];
+  const mName = monthTitle(y, m0);
+
+  const planned = [], others = [];
+  for (const a of actions) (inPlanToday(a, idx) ? planned : others).push(a);
+
+  const tile = (a, inPlan) => {
+    const s = scheduleOf(a);
+    const c = cnt(idx, a.id, currentDay);
+    const per = perDayOf(a);
+    const done = inPlan && (s.type === 'weekly' ? c > 0 : c >= per);
+    const mCount = rangeCount(idx, a.id, mFrom, mTo);
+    const mGoal = monthGoalOf(a, y, m0);
+
+    let sub;
+    if (s.type === 'weekly') {
+      const [f, t] = weekBounds(currentDay);
+      const wc = rangeCount(idx, a.id, f, t);
+      sub = inPlan ? `за неделю ${wc} из ${s.times}` : `план недели выполнен ✓`;
+    } else if (inPlan) {
+      sub = s.type === 'daily' ? '' : scheduleLabel(s);
+    } else {
+      const next = nextScheduled(a, currentDay);
+      sub = next ? `след.: ${fmtNext.format(keyToDate(next))}` : '';
+    }
+
     return `
-      <div class="tile${met ? ' met' : ''}" style="--c:${a.color}" data-id="${a.id}">
-        ${met ? '<span class="badge">✓</span>' : ''}
+      <div class="tile${done ? ' met' : ''}${inPlan ? '' : ' off'}" style="--c:${a.color}" data-id="${a.id}">
+        ${done ? '<span class="badge">✓</span>' : ''}
         <button class="more" data-more="${a.id}" aria-label="Меню">⋯</button>
         <div class="emoji">${esc(a.emoji)}</div>
         <div class="name">${esc(a.name)}</div>
-        <div class="count">${c}${a.goal > 0 ? ` <small>/ ${a.goal}</small>` : ''}</div>
-        ${a.goal > 0 ? `<div class="bar"><i style="width:${Math.min(100, (c / a.goal) * 100)}%"></i></div>` : ''}
+        <div class="count">${c}${per > 1 && s.type !== 'weekly' ? ` <small>/ ${per}</small>` : ''}</div>
+        ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+        ${mGoal > 0 ? `
+          <div class="bar"><i style="width:${Math.min(100, (mCount / mGoal) * 100)}%"></i></div>
+          <div class="month">${esc(mName)}: ${mCount} / ${mGoal}</div>` : ''}
       </div>`;
-  }).join('');
-  el.innerHTML = installHint() + `<div class="grid">${tiles}</div>
-    <p class="hint">Тап — +1 · «⋯» — отменить, изменить, удалить</p>`;
+  };
+
+  const doneCount = planned.filter((a) => {
+    const c = cnt(idx, a.id, currentDay);
+    return scheduleOf(a).type === 'weekly' ? c > 0 : c >= perDayOf(a);
+  }).length;
+
+  let html = installHint();
+  if (planned.length) {
+    html += `<div class="section-title"><span>По плану на сегодня</span><span>выполнено ${doneCount} из ${planned.length}</span></div>
+      <div class="grid">${planned.map((a) => tile(a, true)).join('')}</div>`;
+  } else {
+    html += `<div class="plan-empty">🎉 На сегодня по плану ничего нет</div>`;
+  }
+  if (others.length) {
+    html += `<div class="section-title"><span>Не сегодня</span><span>можно отметить сверх плана</span></div>
+      <div class="grid">${others.map((a) => tile(a, false)).join('')}</div>`;
+  }
+  html += `<p class="hint">Тап — +1 · «⋯» — отменить, изменить, удалить</p>`;
+  el.innerHTML = html;
 }
 
 function renderStats() {
   const el = $('#view-stats');
   const actions = sortedActions();
   if (stats.action && !actionById(stats.action)) stats.action = '';
+  const idx = buildIndex();
+  const sel = stats.action ? actionById(stats.action) : null;
+  const shown = sel ? [sel] : actions;
 
-  const today = keyToDate(currentDay);
-  const start = addDays(today, -(stats.days - 1));
-  const dayKeys = [];
-  for (let i = 0; i < stats.days; i++) dayKeys.push(dayKey(addDays(start, i)));
-  const keySet = new Set(dayKeys);
+  // Период
+  const base = keyToDate(currentDay);
+  let dayKeys, monthY, monthM0;
+  if (stats.mode === 'month') {
+    const md = new Date(base.getFullYear(), base.getMonth() + stats.monthOffset, 1);
+    monthY = md.getFullYear();
+    monthM0 = md.getMonth();
+    dayKeys = monthKeys(monthY, monthM0);
+  } else {
+    const start = addDays(base, -(stats.mode - 1));
+    dayKeys = Array.from({ length: stats.mode }, (_, i) => dayKey(addDays(start, i)));
+  }
+  const pastKeys = dayKeys.filter((k) => k <= currentDay);
 
   const per = {};
-  dayKeys.forEach((k) => { per[k] = {}; });
-  for (const e of state.events) {
-    if (stats.action && e.a !== stats.action) continue;
-    if (!actionById(e.a)) continue;
-    const k = dayKey(e.t);
-    if (!keySet.has(k)) continue;
-    per[k][e.a] = (per[k][e.a] || 0) + 1;
+  for (const k of dayKeys) {
+    per[k] = {};
+    for (const a of shown) {
+      const c = cnt(idx, a.id, k);
+      if (c) per[k][a.id] = c;
+    }
   }
   const totals = dayKeys.map((k) => Object.values(per[k]).reduce((s, v) => s + v, 0));
   const total = totals.reduce((s, v) => s + v, 0);
-  const sel = stats.action ? actionById(stats.action) : null;
-  const goal = sel ? sel.goal || 0 : 0;
 
   let bestI = -1;
   totals.forEach((v, i) => { if (v > 0 && (bestI < 0 || v >= totals[bestI])) bestI = i; });
-  const goalDays = goal ? totals.filter((v) => v >= goal).length : 0;
-  let streak = 0;
-  if (goal) {
-    for (let i = totals.length - 1; i >= 0; i--) {
-      if (totals[i] >= goal) streak++;
-      else if (i === totals.length - 1) continue;   // сегодня ещё не выполнено — серию не рвёт
-      else break;
-    }
-  }
 
-  const usedActions = actions.filter((a) => dayKeys.some((k) => per[k][a.id]));
-  const legend = !stats.action && usedActions.length
+  // Отметки запланированных дней на графике (для одного действия с расписанием)
+  const plannedSet = sel && ['weekdays', 'interval'].includes(scheduleOf(sel).type)
+    ? new Set(dayKeys.filter((k) => isScheduledOn(sel, k))) : null;
+
+  const usedActions = shown.filter((a) => dayKeys.some((k) => per[k][a.id]));
+  const legend = !sel && usedActions.length
     ? `<div class="legend">${usedActions.map((a) =>
         `<span><i style="background:${a.color}"></i>${esc(a.emoji)} ${esc(a.name)}</span>`).join('')}</div>`
     : '';
 
-  const rows = [
-    ['Всего', String(total)],
-    ['В среднем за день', (total / stats.days).toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })],
-  ];
+  // Итоги
+  const rows = [['Всего отметок', String(total)]];
+  if (pastKeys.length) {
+    rows.push(['В среднем за день', (total / pastKeys.length).toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })]);
+  }
   if (bestI >= 0) rows.push(['Лучший день', `${totals[bestI]} — ${fmtShort.format(keyToDate(dayKeys[bestI]))}`]);
-  if (goal) {
-    rows.push(['Дней с выполненной целью', `${goalDays} из ${stats.days}`]);
-    rows.push(['Серия', `${streak} ${plural(streak, 'день', 'дня', 'дней')}`]);
+
+  if (sel) {
+    const s = scheduleOf(sel);
+    rows.push(['Расписание', scheduleLabel(s) + (s.type !== 'weekly' && perDayOf(sel) > 1 ? `, по ${perDayOf(sel)}` : '')]);
+    if (s.type === 'weekly') {
+      const weeks = new Map();
+      for (const k of pastKeys) { const [f, t] = weekBounds(k); weeks.set(f, t); }
+      let met = 0, considered = 0;
+      for (const [f, t] of weeks) {
+        const ok = rangeCount(idx, sel.id, f, t) >= s.times;
+        if (ok) met++;
+        if (ok || t < currentDay) considered++;
+      }
+      rows.push(['Недель с выполненным планом', `${met} из ${considered}`]);
+      const st = streakOf(sel, idx);
+      rows.push(['Серия', `${st} ${plural(st, 'неделя', 'недели', 'недель')} подряд`]);
+    } else {
+      const p = perDayOf(sel);
+      const plannedDays = pastKeys.filter((k) => isScheduledOn(sel, k) && k >= dayKey(sel.createdAt || 0));
+      const doneDays = plannedDays.filter((k) => cnt(idx, sel.id, k) >= p);
+      const considered = plannedDays.filter((k) => k < currentDay || cnt(idx, sel.id, k) >= p).length;
+      rows.push(['Выполнено по плану', `${doneDays.length} из ${considered} ${plural(considered, 'дня', 'дней', 'дней')}`]);
+      const st = streakOf(sel, idx);
+      rows.push(['Серия', `${st} ${plural(st, 'день', 'дня', 'дней')} подряд`]);
+    }
   }
 
+  // Цели на месяц
+  let goalsCard = '';
+  if (stats.mode === 'month') {
+    const isCurrent = stats.monthOffset === 0;
+    const lastKey = dayKeys[dayKeys.length - 1];
+    const goalRows = shown.map((a) => {
+      const g = monthGoalOf(a, monthY, monthM0);
+      const c = rangeCount(idx, a.id, dayKeys[0], lastKey);
+      const pct = g ? Math.round((c / g) * 100) : 0;
+      let note = '';
+      if (g && isCurrent) {
+        const plan = plannedUpTo(a, monthY, monthM0, currentDay);
+        const diff = c - plan;
+        note = diff >= 0
+          ? `к сегодня по плану ${plan} · ${diff > 0 ? `опережаете на ${diff}` : 'идёте по плану'}`
+          : `к сегодня по плану ${plan} · отстаёте на ${-diff}`;
+      } else if (g) {
+        note = c >= g ? 'цель выполнена ✓' : `не хватило ${g - c}`;
+      }
+      return `
+        <div class="goal-row" style="--c:${a.color}">
+          <div class="goal-top">
+            <span>${esc(a.emoji)}</span>
+            <span class="grow">${esc(a.name)}</span>
+            <span class="val">${c}${g ? ` / ${g}` : ''}</span>
+            ${g ? `<span class="pct">${pct}%</span>` : ''}
+          </div>
+          ${g ? `<div class="bar wide"><i style="width:${Math.min(100, pct)}%"></i></div>` : ''}
+          ${note ? `<div class="note">${note}${a.monthGoal > 0 ? ' · цель вручную' : ''}</div>` : ''}
+        </div>`;
+    }).join('');
+    goalsCard = `<div class="section-title"><span>Цели на месяц</span></div>
+      <div class="card">${goalRows || '<p class="hint">Нет действий</p>'}</div>`;
+  }
+
+  const modes = [['month', 'Месяц'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']];
   el.innerHTML = `
-    <div class="seg">${[7, 30, 90].map((d) =>
-      `<button data-days="${d}" class="${stats.days === d ? 'active' : ''}">${d} дней</button>`).join('')}</div>
+    <div class="seg">${modes.map(([m, t]) =>
+      `<button data-mode="${m}" class="${String(stats.mode) === String(m) ? 'active' : ''}">${t}</button>`).join('')}</div>
+    ${stats.mode === 'month' ? `
+      <div class="month-nav">
+        <button data-mnav="-1" aria-label="Предыдущий месяц">‹</button>
+        <b>${monthTitle(monthY, monthM0)} ${monthY}</b>
+        <button data-mnav="1" aria-label="Следующий месяц" ${stats.monthOffset >= 0 ? 'disabled' : ''}>›</button>
+      </div>` : ''}
     <select class="full" id="statsAction">
       <option value="">Все действия</option>
       ${actions.map((a) => `<option value="${a.id}" ${a.id === stats.action ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}
     </select>
+    ${goalsCard}
     <div class="section-title"><span>По дням</span></div>
     <div class="card chart">
-      ${total ? chartSVG(dayKeys, per, actions, goal) : '<p class="hint">Нет отметок за период</p>'}
+      ${total || plannedSet ? chartSVG(dayKeys, per, shown, plannedSet, sel ? sel.color : null) : '<p class="hint">Нет отметок за период</p>'}
       ${total ? legend : ''}
+      ${plannedSet ? '<div class="legend"><span><i class="dot" style="background:' + sel.color + '"></i>день по плану</span></div>' : ''}
     </div>
     <div class="section-title"><span>Итоги</span></div>
     <div class="card">${rows.map(([k, v]) =>
-      `<div class="row"><span class="grow">${k}</span><span class="val">${v}</span></div>`).join('')}</div>`;
+      `<div class="row"><span class="grow">${k}</span><span class="val">${esc(v)}</span></div>`).join('')}</div>`;
 }
 
 function niceStep(max) {
@@ -268,11 +529,11 @@ function niceStep(max) {
   return Math.max(1, (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p);
 }
 
-function chartSVG(dayKeys, per, actions, goal) {
-  const W = 340, H = 220, L = 28, R = 6, T = 12, B = 22;
+function chartSVG(dayKeys, per, actions, plannedSet, dotColor) {
+  const W = 340, H = 226, L = 28, R = 6, T = 12, B = 30;
   const pw = W - L - R, ph = H - T - B;
   const totals = dayKeys.map((k) => Object.values(per[k]).reduce((s, v) => s + v, 0));
-  let maxY = Math.max(1, goal, ...totals);
+  let maxY = Math.max(1, ...totals);
   const step = niceStep(maxY);
   maxY = Math.ceil(maxY / step) * step;
   const y = (v) => T + ph - (v / maxY) * ph;
@@ -295,18 +556,20 @@ function chartSVG(dayKeys, per, actions, goal) {
       s += `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${(y0 - y1).toFixed(1)}" fill="${a.color}" rx="${Math.min(3, barW / 3).toFixed(1)}"/>`;
       acc += c;
     }
+    if (plannedSet && plannedSet.has(k)) {
+      s += `<circle cx="${(L + i * bw + bw / 2).toFixed(1)}" cy="${T + ph + 6}" r="${Math.min(2.6, bw / 3).toFixed(1)}" fill="${dotColor}"/>`;
+    }
+    if (k === currentDay) {
+      s += `<line x1="${(L + i * bw + bw / 2).toFixed(1)}" x2="${(L + i * bw + bw / 2).toFixed(1)}" y1="${T}" y2="${T + ph}" stroke="currentColor" stroke-opacity=".18" stroke-dasharray="2 3"/>`;
+    }
   });
   const every = Math.ceil(n / 6);
   dayKeys.forEach((k, i) => {
     if ((n - 1 - i) % every !== 0) return;
     const d = keyToDate(k);
     const label = n <= 7 ? cap(fmtWeekday.format(d)) : fmtShort.format(d).replace('.', '');
-    s += `<text x="${(L + i * bw + bw / 2).toFixed(1)}" y="${H - 6}" font-size="10" text-anchor="middle" fill="currentColor" fill-opacity=".55">${esc(label)}</text>`;
+    s += `<text x="${(L + i * bw + bw / 2).toFixed(1)}" y="${H - 4}" font-size="10" text-anchor="middle" fill="currentColor" fill-opacity=".55">${esc(label)}</text>`;
   });
-  if (goal) {
-    s += `<line x1="${L}" x2="${W - R}" y1="${y(goal)}" y2="${y(goal)}" stroke="currentColor" stroke-opacity=".6" stroke-dasharray="5 4"/>`;
-    s += `<text x="${L + 4}" y="${y(goal) - 4}" font-size="10" fill="currentColor" fill-opacity=".75">цель ${goal}</text>`;
-  }
   return s + '</svg>';
 }
 
@@ -341,12 +604,16 @@ function renderHistory() {
   const order = sortedActions();
   el.innerHTML = tools + [...byDay.entries()].map(([k, m]) => {
     const total = Object.values(m).reduce((s, v) => s + v, 0);
-    const rows = order.filter((a) => m[a.id]).map((a) => `
+    const rows = order.filter((a) => m[a.id]).map((a) => {
+      const p = perDayOf(a);
+      const showPer = p > 1 && scheduleOf(a).type !== 'weekly';
+      return `
       <div class="row">
         <span>${esc(a.emoji)}</span>
         <span class="grow">${esc(a.name)}</span>
-        <span class="val" style="color:${a.color}">${m[a.id]}${a.goal ? ` / ${a.goal}` : ''}</span>
-      </div>`).join('');
+        <span class="val" style="color:${a.color}">${m[a.id]}${showPer ? ` / ${p}` : ''}</span>
+      </div>`;
+    }).join('');
     return `<div class="section-title"><span>${esc(cap(fmtDay.format(keyToDate(k))))}</span><span>всего ${total}</span></div>
       <div class="card">${rows}</div>`;
   }).join('');
@@ -378,10 +645,10 @@ $('#toastUndo').addEventListener('click', () => {
 function openMenu(id) {
   const a = actionById(id);
   if (!a) return;
-  const c = countsFor(currentDay)[id] || 0;
+  const c = cnt(buildIndex(), id, currentDay);
   const items = $('#menuItems');
   items.innerHTML = `
-    <div class="title">${esc(a.emoji)} ${esc(a.name)} — сегодня ${c}</div>
+    <div class="title">${esc(a.emoji)} ${esc(a.name)} — сегодня ${c}<br>${esc(scheduleLabel(scheduleOf(a)))}</div>
     <button data-m="undo" ${c ? '' : 'disabled'}>Отменить последнее</button>
     <button data-m="edit">Изменить</button>
     <button data-m="delete" class="danger">Удалить</button>`;
@@ -403,18 +670,44 @@ $('#menuCancel').addEventListener('click', closeMenu);
 
 // ===== Редактор =====
 let editing = null;
-let edColor = PALETTE[0];
+const ed = {
+  color: PALETTE[0],
+  type: 'daily',
+  days: new Set([1, 3, 5]),
+  every: 2,
+  start: '',
+  times: 1,
+  perDay: 1,
+  monthManual: null,     // null — цель из расписания
+};
 
 function openEditor(id) {
   editing = id ? actionById(id) : null;
+  const s = editing ? scheduleOf(editing) : { type: 'daily' };
   $('#edTitle').textContent = editing ? 'Изменить' : 'Новое действие';
   $('#edName').value = editing ? editing.name : '';
   $('#edEmoji').value = editing ? editing.emoji : '✅';
-  $('#edGoal').value = editing ? editing.goal || 0 : 0;
-  edColor = editing ? editing.color : PALETTE[state.actions.length % PALETTE.length];
+  ed.color = editing ? editing.color : PALETTE[state.actions.length % PALETTE.length];
+  ed.type = s.type;
+  ed.days = new Set(s.type === 'weekdays' ? s.days : [1, 3, 5]);
+  ed.every = s.type === 'interval' ? s.every : 2;
+  ed.start = s.type === 'interval' ? s.start : currentDay;
+  ed.times = s.type === 'weekly' ? s.times : 1;
+  ed.perDay = editing ? perDayOf(editing) : 1;
+  ed.monthManual = editing && editing.monthGoal > 0 ? editing.monthGoal : null;
   renderPickers();
   updateEditor();
   $('#editor').showModal();
+  $('.sheet-body').scrollTop = 0;
+}
+
+function editorSchedule() {
+  switch (ed.type) {
+    case 'weekdays': return { type: 'weekdays', days: [...ed.days].sort((x, y) => x - y) };
+    case 'interval': return { type: 'interval', every: ed.every, start: ed.start || currentDay };
+    case 'weekly': return { type: 'weekly', times: ed.times };
+    default: return { type: 'daily' };
+  }
 }
 
 function renderPickers() {
@@ -422,24 +715,107 @@ function renderPickers() {
   $('#edEmojiGrid').innerHTML = EMOJI.map((e) =>
     `<button type="button" data-emoji="${e}" class="${e === current ? 'sel' : ''}">${e}</button>`).join('');
   $('#edColors').innerHTML = PALETTE.map((c) =>
-    `<button type="button" data-color="${c}" style="background:${c}" aria-label="Цвет">${c === edColor ? '✓' : ''}</button>`).join('');
-}
-
-function readGoal() {
-  return Math.max(0, Math.min(999, parseInt($('#edGoal').value, 10) || 0));
+    `<button type="button" data-color="${c}" style="background:${c}" aria-label="Цвет">${c === ed.color ? '✓' : ''}</button>`).join('');
 }
 
 function updateEditor() {
-  $('#edSave').disabled = !$('#edName').value.trim();
-  const g = readGoal();
-  $('#edGoalText').textContent = g ? 'Цель' : 'Без цели';
+  // Тип расписания
+  document.querySelectorAll('#edSchedType button').forEach((b) =>
+    b.classList.toggle('active', b.dataset.st === ed.type));
+  $('#edPanelWeekdays').hidden = ed.type !== 'weekdays';
+  $('#edPanelInterval').hidden = ed.type !== 'interval';
+  $('#edPanelWeekly').hidden = ed.type !== 'weekly';
+  $('#edPerDayBlock').hidden = ed.type === 'weekly';
+
+  document.querySelectorAll('#edDays button').forEach((b) =>
+    b.classList.toggle('active', ed.days.has(Number(b.dataset.d))));
+  $('#edEvery').value = ed.every;
+  $('#edEveryText').textContent = ed.every === 2 ? 'Через день' : `Раз в ${ed.every} ${plural(ed.every, 'день', 'дня', 'дней')}`;
+  $('#edStart').value = ed.start || currentDay;
+  $('#edTimes').value = ed.times;
+  $('#edTimesText').textContent = `${ed.times} ${plural(ed.times, 'раз', 'раза', 'раз')} в неделю`;
+  $('#edPerDay').value = ed.perDay;
+
+  // Ближайшие даты
+  const tmp = { schedule: editorSchedule(), perDay: ed.perDay };
+  let hint = '';
+  if (ed.type === 'weekly') {
+    hint = 'В любые дни недели. Пока план недели не выполнен — действие в списке «По плану».';
+  } else if (ed.type !== 'daily') {
+    const list = [];
+    for (let i = 0; i < 120 && list.length < 4; i++) {
+      const k = dayKey(addDays(keyToDate(currentDay), i));
+      if (isScheduledOn(tmp, k)) list.push(i === 0 ? 'сегодня' : fmtNext.format(keyToDate(k)));
+    }
+    hint = list.length ? 'Ближайшие: ' + list.join(', ') : 'Нет ближайших дат';
+  }
+  $('#edSchedHint').textContent = hint;
+  $('#edSchedHint').hidden = !hint;
+
+  // Цель на месяц
+  const d = keyToDate(currentDay);
+  const auto = autoMonthGoal(tmp, d.getFullYear(), d.getMonth());
+  const mName = monthTitle(d.getFullYear(), d.getMonth()).toLowerCase();
+  $('#edMonth').value = ed.monthManual != null ? ed.monthManual : auto;
+  $('#edMonthNote').innerHTML = ed.monthManual != null
+    ? `Задана вручную. По расписанию на ${mName} было бы ${auto}. <button type="button" class="link" id="edMonthReset">Вернуть расчёт</button>`
+    : `Считается по расписанию: на ${mName} — ${auto}. Можно поправить.`;
+
+  // Готово
+  const nameOk = !!$('#edName').value.trim();
+  const daysOk = ed.type !== 'weekdays' || ed.days.size > 0;
+  $('#edSave').disabled = !(nameOk && daysOk);
+}
+
+function clampInt(v, min, max, dflt) {
+  const n = parseInt(v, 10);
+  return Math.max(min, Math.min(max, Number.isFinite(n) ? n : dflt));
 }
 
 $('#edName').addEventListener('input', updateEditor);
-$('#edGoal').addEventListener('input', updateEditor);
 $('#edEmoji').addEventListener('input', renderPickers);
-$('#edGoalMinus').addEventListener('click', () => { $('#edGoal').value = Math.max(0, readGoal() - 1); updateEditor(); });
-$('#edGoalPlus').addEventListener('click', () => { $('#edGoal').value = Math.min(999, readGoal() + 1); updateEditor(); });
+
+$('#edSchedType').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-st]');
+  if (!b) return;
+  ed.type = b.dataset.st;
+  updateEditor();
+});
+$('#edDays').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-d]');
+  if (!b) return;
+  const n = Number(b.dataset.d);
+  if (ed.days.has(n)) ed.days.delete(n); else ed.days.add(n);
+  updateEditor();
+});
+$('#edDayPresets').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-preset]');
+  if (!b) return;
+  ed.days = new Set({ work: [1, 2, 3, 4, 5], weekend: [6, 7], all: [1, 2, 3, 4, 5, 6, 7] }[b.dataset.preset]);
+  updateEditor();
+});
+
+// Степперы: [поле, свойство ed, min, max]
+const STEPPERS = {
+  Every: ['every', 2, 60],
+  Times: ['times', 1, 7],
+  PerDay: ['perDay', 1, 99],
+};
+for (const [name, [prop, min, max]] of Object.entries(STEPPERS)) {
+  $('#ed' + name).addEventListener('change', (e) => { ed[prop] = clampInt(e.target.value, min, max, min); updateEditor(); });
+  $('#ed' + name + 'Minus').addEventListener('click', () => { ed[prop] = Math.max(min, ed[prop] - 1); updateEditor(); });
+  $('#ed' + name + 'Plus').addEventListener('click', () => { ed[prop] = Math.min(max, ed[prop] + 1); updateEditor(); });
+}
+$('#edStart').addEventListener('change', (e) => { ed.start = e.target.value || currentDay; updateEditor(); });
+
+const currentMonthValue = () => clampInt($('#edMonth').value, 0, 9999, 0);
+$('#edMonth').addEventListener('change', () => { ed.monthManual = currentMonthValue(); updateEditor(); });
+$('#edMonthMinus').addEventListener('click', () => { ed.monthManual = Math.max(0, currentMonthValue() - 1); updateEditor(); });
+$('#edMonthPlus').addEventListener('click', () => { ed.monthManual = Math.min(9999, currentMonthValue() + 1); updateEditor(); });
+$('#edMonthNote').addEventListener('click', (e) => {
+  if (e.target.id === 'edMonthReset') { ed.monthManual = null; updateEditor(); }
+});
+
 $('#edEmojiGrid').addEventListener('click', (e) => {
   const b = e.target.closest('[data-emoji]');
   if (!b) return;
@@ -449,23 +825,30 @@ $('#edEmojiGrid').addEventListener('click', (e) => {
 $('#edColors').addEventListener('click', (e) => {
   const b = e.target.closest('[data-color]');
   if (!b) return;
-  edColor = b.dataset.color;
+  ed.color = b.dataset.color;
   renderPickers();
 });
 $('#edCancel').addEventListener('click', () => $('#editor').close());
 
 $('#editorForm').addEventListener('submit', (e) => {
   e.preventDefault();
+  if ($('#edSave').disabled) return;
   const name = $('#edName').value.trim();
-  if (!name) return;
   const raw = $('#edEmoji').value.trim();
-  const emoji = raw ? firstGrapheme(raw) : '✅';
-  const goal = readGoal();
+  const fields = {
+    name,
+    emoji: raw ? firstGrapheme(raw) : '✅',
+    color: ed.color,
+    schedule: editorSchedule(),
+    perDay: ed.type === 'weekly' ? 1 : ed.perDay,
+    monthGoal: ed.monthManual != null ? ed.monthManual : null,
+  };
   if (editing) {
-    Object.assign(editing, { name, emoji, goal, color: edColor });
+    Object.assign(editing, fields);
+    delete editing.goal;            // старое поле «цель на день» больше не используется
   } else {
     const order = state.actions.reduce((m, a) => Math.max(m, a.order), -1) + 1;
-    state.actions.push({ id: uid(), name, emoji, goal, color: edColor, order, createdAt: Date.now() });
+    state.actions.push({ id: uid(), order, createdAt: Date.now(), ...fields });
   }
   save();
   $('#editor').close();
@@ -515,7 +898,7 @@ function exportCSV() {
 }
 
 function exportBackup() {
-  const data = { app: 'ActionCounter', version: 1, exportedAt: new Date().toISOString(),
+  const data = { app: 'ActionCounter', version: 2, exportedAt: new Date().toISOString(),
                  actions: state.actions, events: state.events };
   shareOrDownload(`Счётчик-копия ${currentDay}.json`, 'application/json', JSON.stringify(data));
 }
@@ -562,15 +945,22 @@ $('#view-today').addEventListener('click', (e) => {
     if (act.dataset.act === 'hideHint') { localStorage.setItem(HINT_KEY, '1'); render(); }
     return;
   }
-  const tile = e.target.closest('.tile');
-  if (tile) increment(tile.dataset.id);
+  const tileEl = e.target.closest('.tile');
+  if (tileEl) increment(tileEl.dataset.id);
 });
 
 $('#view-stats').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-days]');
-  if (!b) return;
-  stats.days = Number(b.dataset.days);
-  renderStats();
+  const m = e.target.closest('[data-mode]');
+  if (m) {
+    stats.mode = m.dataset.mode === 'month' ? 'month' : Number(m.dataset.mode);
+    renderStats();
+    return;
+  }
+  const nav = e.target.closest('[data-mnav]');
+  if (nav && !nav.disabled) {
+    stats.monthOffset = Math.min(0, stats.monthOffset + Number(nav.dataset.mnav));
+    renderStats();
+  }
 });
 $('#view-stats').addEventListener('change', (e) => {
   if (e.target.id !== 'statsAction') return;
