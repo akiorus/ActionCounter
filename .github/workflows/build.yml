@@ -1,5 +1,6 @@
-# Проверочная сборка в облаке (macOS-раннер GitHub): компилирует приложение и виджет
-# под симулятор iPhone БЕЗ подписи. Ловит ошибки компиляции; .ipa для телефона не даёт.
+# Облачная сборка (macOS-раннер GitHub): компилирует приложение и виджет под настоящий iPhone
+# БЕЗ подписи и упаковывает в ActionCounter.ipa. Подпись и установка — на Windows через
+# Sideloadly / AltStore своим Apple ID.
 name: iOS build
 
 on:
@@ -21,16 +22,36 @@ jobs:
       - name: Сгенерировать проект
         run: xcodegen generate
 
-      - name: Собрать (симулятор, без подписи)
+      - name: Собрать под iPhone (без подписи)
         run: |
           set -o pipefail
           xcodebuild \
             -project ActionCounter.xcodeproj \
             -target ActionCounter \
-            -sdk iphonesimulator \
-            -configuration Debug \
+            -sdk iphoneos \
+            -configuration Release \
+            SYMROOT="$PWD/build" \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
+
+      - name: Упаковать .ipa
+        run: |
+          APP="build/Release-iphoneos/ActionCounter.app"
+          test -d "$APP" || { echo "Не найден $APP"; exit 1; }
+          echo "Состав PlugIns (должен быть виджет):"
+          ls "$APP/PlugIns" || echo "  (нет PlugIns — виджет не вложен)"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry ActionCounter.ipa Payload
+          ls -lh ActionCounter.ipa
+
+      - name: Выложить .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ActionCounter-ipa
+          path: ActionCounter.ipa
 
       - name: Лог сборки
         if: always()
