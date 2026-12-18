@@ -5,6 +5,10 @@ name: iOS build
 
 on:
   push:
+    paths-ignore:
+      - 'web/**'
+      - '.github/workflows/pages.yml'
+      - 'README.md'
   workflow_dispatch:
 
 jobs:

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Счётчик">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<title>Счётчик действий</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Сегодня</h1>
+  <button class="icon-btn" id="addBtn" aria-label="Добавить действие">+</button>
+</header>
+
+<main>
+  <section class="view" id="view-today"></section>
+  <section class="view" id="view-stats" hidden></section>
+  <section class="view" id="view-history" hidden></section>
+</main>
+
+<nav class="tabs">
+  <button data-tab="today" class="active"><span>👆</span>Сегодня</button>
+  <button data-tab="stats"><span>📊</span>Статистика</button>
+  <button data-tab="history"><span>🗓</span>История</button>
+</nav>
+
+<div class="menu" id="menu" hidden>
+  <div class="box">
+    <div class="group" id="menuItems"></div>
+    <div class="group"><button class="cancel" id="menuCancel">Отмена</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden>
+  <span id="toastText"></span>
+  <button id="toastUndo">Отменить</button>
+</div>
+
+<dialog id="editor">
+  <form id="editorForm" autocomplete="off">
+    <div class="sheet-head">
+      <button type="button" id="edCancel">Отмена</button>
+      <b id="edTitle">Новое действие</b>
+      <button type="submit" class="primary" id="edSave">Готово</button>
+    </div>
+    <div class="sheet-body">
+      <div class="field-label">Название</div>
+      <input class="input" id="edName" maxlength="40" placeholder="Например, «Стакан воды»">
+
+      <div class="field-label">Цель на день</div>
+      <div class="stepper">
+        <span id="edGoalText">Без цели</span>
+        <div class="ctrls">
+          <button type="button" id="edGoalMinus" aria-label="Меньше">−</button>
+          <input id="edGoal" type="number" inputmode="numeric" min="0" max="999" value="0">
+          <button type="button" id="edGoalPlus" aria-label="Больше">+</button>
+        </div>
+      </div>
+
+      <div class="field-label">Значок</div>
+      <input class="input" id="edEmoji" maxlength="8" placeholder="Свой эмодзи">
+      <div class="emoji-grid" id="edEmojiGrid"></div>
+
+      <div class="field-label">Цвет</div>
+      <div class="colors" id="edColors"></div>
+    </div>
+  </form>
+</dialog>
+
+<input type="file" id="importFile" accept="application/json,.json" hidden>
+
+<script src="app.js"></script>
+</body>
+</html>
