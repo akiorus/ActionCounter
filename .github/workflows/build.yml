@@ -1,0 +1,40 @@
+# Проверочная сборка в облаке (macOS-раннер GitHub): компилирует приложение и виджет
+# под симулятор iPhone БЕЗ подписи. Ловит ошибки компиляции; .ipa для телефона не даёт.
+name: iOS build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Установить XcodeGen
+        run: brew install xcodegen
+
+      - name: Сгенерировать проект
+        run: xcodegen generate
+
+      - name: Собрать (симулятор, без подписи)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ActionCounter.xcodeproj \
+            -target ActionCounter \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Лог сборки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log

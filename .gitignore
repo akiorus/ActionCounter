@@ -1,0 +1,14 @@
+# Xcode / XcodeGen
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+build.log
+*.ipa
+*.dSYM.zip
+# Генерируются XcodeGen из project.yml
+ActionCounter/ActionCounter.entitlements
+ActionCounterWidget/ActionCounterWidget.entitlements
+ActionCounterWidget/Info.plist
+.DS_Store
